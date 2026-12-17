@@ -694,6 +694,23 @@ class TestTAPService:
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W27")
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W48")
     @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W06")
+    def test_run_async_prefers_job_execution_duration_over_capabilities(self, monkeypatch):
+        service = TAPService('http://example.com/tap')
+        mock_wait = Mock(return_value=Mock(
+            phase='COMPLETED', raise_if_error=Mock(), result=Mock()))
+        monkeypatch.setattr(AsyncTAPJob, "wait", mock_wait)
+
+        mock_get_cap = Mock(side_effect=AssertionError("capabilities should not be queried"))
+        monkeypatch.setattr(service, "get_tap_capability", mock_get_cap)
+
+        service.run_async("SELECT * FROM ivoa.obscore", delete=False)
+        mock_wait.assert_called_once_with()
+        mock_get_cap.assert_not_called()
+
+    @pytest.mark.usefixtures('async_fixture')
+    @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W27")
+    @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W48")
+    @pytest.mark.filterwarnings("ignore::astropy.io.votable.exceptions.W06")
     def test_run_async_forwards_explicit_none_timeouts(self, monkeypatch):
         service = TAPService('http://example.com/tap')
         mock_wait = Mock(return_value=Mock(
@@ -1600,6 +1617,84 @@ class TestTAPService:
 
         # Explicit None stays None (unlimited)
         assert job._resolve_execution_timeout(None) is None
+
+        job.delete()
+
+    @pytest.mark.usefixtures('async_fixture')
+    def test_wait_explicit_none_timeouts_do_not_time_out(self, monkeypatch):
+        clock = [0.0]
+
+        def fake_monotonic():
+            return clock[0]
+
+        def fake_sleep(seconds):
+            clock[0] += max(seconds, 5000.0)
+
+        monkeypatch.setattr('pyvo.dal.tap.time.monotonic', fake_monotonic)
+        monkeypatch.setattr('pyvo.dal.tap.sleep', fake_sleep)
+
+        service = TAPService('http://example.com/tap')
+        job = service.submit_job("SELECT * FROM ivoa.obscore")
+        job.run()
+
+        responses = [
+            {'content': get_index_job("QUEUED")},
+            {'content': get_index_job("QUEUED")},
+            {'content': get_index_job("EXECUTING")},
+            {'content': get_index_job("EXECUTING")},
+            {'content': get_index_job("COMPLETED")},
+        ]
+        with requests_mock.Mocker() as rm:
+            rm.get(job.url, responses)
+            job.wait(timeout=None, queue_timeout=None)
+
+        assert job._job.phase == "COMPLETED"
+        assert clock[0] > dal.DEFAULT_JOB_QUEUE_TIMEOUT + 3660
+        wait_sent = int(rm.request_history[0].qs['wait'][0])
+        assert wait_sent == int(dal.tap.MAX_JOB_POLL_BLOCK) - 1
+        assert rm.request_history[0].timeout == wait_sent + 10
+
+        job.delete()
+
+    @pytest.mark.usefixtures('async_fixture')
+    def test_wait_resuming_executing_job_uses_execution_timeout_immediately(self, monkeypatch):
+        clock = [0.0]
+
+        def fake_monotonic():
+            return clock[0]
+
+        def fake_sleep(seconds):
+            clock[0] += max(seconds, 1.0)
+
+        monkeypatch.setattr('pyvo.dal.tap.time.monotonic', fake_monotonic)
+        monkeypatch.setattr('pyvo.dal.tap.sleep', fake_sleep)
+
+        service = TAPService('http://example.com/tap')
+        job = service.submit_job("SELECT * FROM ivoa.obscore")
+        job._job.phase = "EXECUTING"
+
+        with requests_mock.Mocker() as rm:
+            rm.get(job.url, content=get_index_job("EXECUTING"))
+            with pytest.raises(DALJobTimeoutError) as excinfo:
+                job.wait(timeout=2, queue_timeout=3600)
+
+        assert excinfo.value.job is job
+        assert clock[0] <= 3
+        assert "within 2s" in str(excinfo.value)
+
+        job.delete()
+
+    @pytest.mark.usefixtures('async_fixture')
+    def test_wait_timeout_with_missing_job_info_reports_unknown_phase(self):
+        service = TAPService('http://example.com/tap')
+        job = service.submit_job("SELECT * FROM ivoa.obscore")
+        job._job = None
+
+        with pytest.raises(DALJobTimeoutError) as excinfo:
+            job.wait(queue_timeout=0)
+
+        assert excinfo.value.job is job
+        assert "UNKNOWN" in str(excinfo.value)
 
         job.delete()
 

@@ -265,7 +265,7 @@ if the duration is unlimited or unset). For long-running queries or busy
 services, pass a larger ``timeout`` or ``queue_timeout`` (or ``None`` for no
 limit). If a timeout occurs, ``DALJobTimeoutError`` is raised with the still-running
 job attached as ``exc.job``, so you can call ``exc.job.wait()`` to keep waiting
-and retrieve the results.
+and ``exc.job.fetch_result()`` to retrieve the results.
 
 For more control over the job lifecycle, for example to set a
 custom execution time limit, inspect the job URL, or manage the job
