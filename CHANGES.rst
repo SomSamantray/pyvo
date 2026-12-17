@@ -15,7 +15,7 @@ Enhancements and Fixes
   if unlimited or unset), with ``None`` meaning no limit in both
   ``TAPService.run_async()`` and ``AsyncTAPJob.wait()``. Attach the timed-out
   job to ``DALJobTimeoutError.job`` and give UWS ``WAIT`` polls a 10s read
-  margin. [#796]
+  margin. [#800]
 
 Deprecations and Removals
 -------------------------
